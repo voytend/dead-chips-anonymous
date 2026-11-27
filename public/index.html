@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Dead Chips Anonymous — Texas Hold'em</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- top ad placeholder -->
+  <div class="ad-slot ad-top" id="ad-top">
+    <span class="ad-label">AD</span>
+    <span class="ad-text">Your ad here — banner 728×90</span>
+  </div>
+
+  <!-- ===== AUTH SCREEN ===== -->
+  <div id="screen-auth" class="screen active">
+    <div class="auth-box">
+      <h1>♠ Dead Chips Anonymous <span class="suit-red">♥</span></h1>
+      <p class="tagline">No email. No tracking. Pick a username &amp; password — save them yourself. Everyone starts with 10,000 chips.</p>
+      <p class="warning">⚠ If you forget your password, create a new username. There is no recovery.</p>
+      <div class="tabs">
+        <button class="tab active" data-tab="login">Log in</button>
+        <button class="tab" data-tab="register">Create username</button>
+      </div>
+      <form id="auth-form">
+        <label>Username
+          <input type="text" id="auth-username" maxlength="24" autocomplete="username" required
+                 pattern="[a-zA-Z0-9_]{3,24}" placeholder="3–24 chars: a-z 0-9 _">
+        </label>
+        <label>Password
+          <input type="password" id="auth-password" autocomplete="current-password" required minlength="6"
+                 placeholder="min 6 characters">
+        </label>
+        <button type="submit" class="btn primary" id="auth-submit">Log in</button>
+        <p class="form-error" id="auth-error"></p>
+      </form>
+    </div>
+  </div>
+
+  <!-- ===== LOBBY SCREEN ===== -->
+  <div id="screen-lobby" class="screen">
+    <header class="lobby-header">
+      <div class="logo">♠ Dead Chips Anonymous <span class="suit-red">♥</span></div>
+      <div class="user-area">
+        <span id="lobby-username"></span>
+        <span class="chips-badge" id="lobby-chips">0</span>
+        <button class="btn ghost" id="btn-stats" title="Profile: session and all-time stats">👤 Profile</button>
+        <button class="btn ghost" id="btn-logout">Log out</button>
+      </div>
+    </header>
+
+    <div id="topup-banner" class="banner hidden"></div>
+    <div id="invite-banner" class="banner invite hidden"></div>
+
+    <main class="lobby-main">
+      <section class="lobby-actions">
+        <h2>Play</h2>
+        <div class="action-cards">
+          <button class="action-card" id="btn-quick">
+            <h3>Quick seat</h3>
+            <p>Join any open 10/20 table, or a new one opens for you.</p>
+          </button>
+          <button class="action-card" id="btn-solo">
+            <h3>🤖 Solo vs AI</h3>
+            <p>Play by yourself against 1–5 bots. No friends needed.</p>
+          </button>
+          <button class="action-card" id="btn-create">
+            <h3>Create private table</h3>
+            <p>Make a table, then invite friends by username.</p>
+          </button>
+          <button class="action-card" id="btn-join-code">
+            <h3>Join with invite</h3>
+            <p>Enter the code a friend sent you.</p>
+          </button>
+        </div>
+
+        <div id="solo-form" class="inline-form hidden">
+          <label>Opponents
+            <select id="solo-bots">
+              <option value="1">1 bot (heads-up)</option>
+              <option value="2">2 bots</option>
+              <option value="3" selected>3 bots</option>
+              <option value="4">4 bots</option>
+              <option value="5">5 bots (full table)</option>
+            </select>
+          </label>
+          <label>Blinds
+            <select id="solo-blinds">
+              <option value="5/10">5 / 10</option>
+              <option value="10/20" selected>10 / 20</option>
+              <option value="25/50">25 / 50</option>
+            </select>
+          </label>
+          <button class="btn primary" id="btn-do-solo">Deal me in</button>
+        </div>
+
+        <div id="create-form" class="inline-form hidden">
+          <label>Table name
+            <input type="text" id="create-name" maxlength="30" placeholder="Friday night">
+          </label>
+          <label>Blinds
+            <select id="create-blinds">
+              <option value="5/10">5 / 10</option>
+              <option value="10/20" selected>10 / 20</option>
+              <option value="25/50">25 / 50</option>
+              <option value="50/100">50 / 100</option>
+            </select>
+          </label>
+          <label>Fill with AI
+            <select id="create-bots">
+              <option value="0" selected>None (humans only)</option>
+              <option value="1">1 bot</option>
+              <option value="2">2 bots</option>
+              <option value="3">3 bots</option>
+            </select>
+          </label>
+          <button class="btn primary" id="btn-do-create">Create &amp; sit</button>
+        </div>
+
+        <div id="join-form" class="inline-form hidden">
+          <label>Invite code
+            <input type="text" id="join-code" maxlength="12" placeholder="e.g. ab3k9x2m">
+          </label>
+          <button class="btn primary" id="btn-do-join">Join</button>
+        </div>
+      </section>
+
+      <section class="table-list-section">
+        <h2>Open tables</h2>
+        <table class="table-list">
+          <thead>
+            <tr><th>Table</th><th>Blinds</th><th>Players</th><th>Status</th><th></th></tr>
+          </thead>
+          <tbody id="table-list-body">
+            <tr><td colspan="5" class="empty">No tables yet — Quick seat, Solo vs AI, or create one.</td></tr>
+          </tbody>
+        </table>
+      </section>
+    </main>
+
+    <div class="ad-slot ad-bottom">
+      <span class="ad-label">AD</span>
+      <span class="ad-text">Your ad here — leaderboard 728×90</span>
+    </div>
+  </div>
+
+  <!-- ===== TABLE SCREEN ===== -->
+  <div id="screen-table" class="screen">
+    <header class="table-header">
+      <button class="btn ghost" id="btn-back">← Leave table</button>
+      <div class="logo" id="table-name">Table</div>
+      <div class="table-meta">
+        <span id="table-blinds"></span>
+        <span id="table-handno"></span>
+        <button class="btn ghost" id="btn-profile-table" title="Profile: session and all-time stats">👤 Profile</button>
+      </div>
+    </header>
+
+    <div class="table-layout">
+      <aside class="hand-ranks" id="hand-ranks">
+        <button class="ranks-toggle" id="ranks-toggle" type="button" title="Show/hide hand rankings">
+          <span class="ranks-toggle-label">Hand ranks</span>
+          <span class="ranks-chevron" id="ranks-chevron">▾</span>
+        </button>
+        <div class="ranks-body" id="ranks-body">
+          <h4>Poker hands <span class="ranks-hint">(best → worst)</span></h4>
+          <ol class="rank-list">
+            <li><span class="rank-name">Royal flush</span><span class="rank-cards">A K Q J 10 <em class="suit-red">-suited</em></span></li>
+            <li><span class="rank-name">Straight flush</span><span class="rank-cards">5 in a row, suited</span></li>
+            <li><span class="rank-name">Four of a kind</span><span class="rank-cards">e.g. 9 9 9 9 x</span></li>
+            <li><span class="rank-name">Full house</span><span class="rank-cards">trips + pair</span></li>
+            <li><span class="rank-name">Flush</span><span class="rank-cards">5 same suit</span></li>
+            <li><span class="rank-name">Straight</span><span class="rank-cards">5 in a row</span></li>
+            <li><span class="rank-name">Three of a kind</span><span class="rank-cards">e.g. 7 7 7</span></li>
+            <li><span class="rank-name">Two pair</span><span class="rank-cards">e.g. K K + 4 4</span></li>
+            <li><span class="rank-name">One pair</span><span class="rank-cards">e.g. J J</span></li>
+            <li><span class="rank-name">High card</span><span class="rank-cards">nothing made</span></li>
+          </ol>
+          <p class="ranks-note">A can play low in a wheel (A-2-3-4-5). Best 5 of 7 cards wins.</p>
+        </div>
+      </aside>
+
+        <div class="table-center">
+        <div class="felt" id="felt">
+          <div class="board-area">
+            <div class="pot-display" id="pot-display">Pot: 0</div>
+            <div class="board" id="board"></div>
+            <div class="street-label" id="street-label"></div>
+            <div class="winpct-line hidden" id="winpct-line"></div>
+          </div>
+          <div class="seats" id="seats"></div>
+        </div>
+
+        <div class="action-guide" id="action-guide">
+          <h4>Quick guide</h4>
+          <ul>
+            <li><strong>Call</strong> — match the current bet to stay in the hand.</li>
+            <li><strong>Raise</strong> — put in more than the bet. Use it when your hand is strong (or to bluff).</li>
+            <li><strong>All-in</strong> — risk your whole stack. Only when you’re confident or nearly out of chips.</li>
+            <li><strong>Fold</strong> — give up this hand; you lose only what you already put in.</li>
+            <li><strong>Check</strong> — pass when no bet is facing you (no cost).</li>
+          </ul>
+        </div>
+      </div>
+
+      <aside class="side-panel">
+        <div class="ad-slot ad-side">
+          <span class="ad-label">AD</span>
+          <span class="ad-text">Your ad here<br>300×250</span>
+        </div>
+        <div class="action-bar" id="action-bar">
+          <div class="bet-controls hidden" id="bet-controls">
+            <input type="range" id="bet-slider" min="0" max="0" value="0">
+            <div class="bet-amounts">
+              <button class="btn chip" data-bet="min">Min</button>
+              <button class="btn chip" data-bet="half">½ Pot</button>
+              <button class="btn chip" data-bet="pot">Pot</button>
+              <button class="btn chip" data-bet="max">Max</button>
+            </div>
+            <div class="bet-input-row">
+              <input type="number" id="bet-input" min="0" value="0">
+              <button class="btn primary" id="btn-bet-confirm">Bet</button>
+            </div>
+          </div>
+          <div class="main-actions" id="main-actions">
+            <button class="btn act fold" id="btn-fold">Fold</button>
+            <button class="btn act check" id="btn-check">Check</button>
+            <button class="btn act call" id="btn-call">Call</button>
+            <button class="btn act raise" id="btn-raise">Raise</button>
+            <button class="btn act allin" id="btn-allin">All-in</button>
+          </div>
+        </div>
+
+        <div class="invite-box">
+          <h4>Invite a friend</h4>
+          <div class="invite-row">
+            <input type="text" id="invite-username" maxlength="24" placeholder="username">
+            <button class="btn" id="btn-invite">Invite</button>
+          </div>
+          <p class="invite-status" id="invite-status"></p>
+        </div>
+
+        <div class="hand-log" id="hand-log">
+          <h4>Hand log</h4>
+          <div id="log-entries"></div>
+        </div>
+
+        <label class="winpct-toggle" for="show-winpct" title="Approximate chance to win vs a random hand — for learning">
+          <input type="checkbox" id="show-winpct" checked>
+          <span>Show win % <em>(recommended)</em></span>
+        </label>
+      </aside>
+    </div>
+  </div>
+
+  <!-- ===== PROFILE MODAL ===== -->
+  <div class="modal hidden" id="stats-modal">
+    <div class="modal-content profile-modal">
+      <button class="modal-close" id="stats-close">×</button>
+      <h2>👤 Profile <span class="profile-user" id="profile-user"></span></h2>
+
+      <div class="profile-tabs">
+        <button class="tab active" data-ptab="session">This session</button>
+        <button class="tab" data-ptab="alltime">All time</button>
+      </div>
+
+      <div id="profile-session">
+        <h3>This session <span class="muted-hint">since you logged in</span></h3>
+        <div id="session-stats-body"></div>
+        <h3>Session hands</h3>
+        <div id="session-hands" class="recent-hands"></div>
+      </div>
+
+      <div id="profile-alltime" class="hidden">
+        <h3>All-time history <span class="muted-hint">every game you've played</span></h3>
+        <div id="alltime-stats-body"></div>
+        <h3>Recent hands (all games)</h3>
+        <div id="recent-hands" class="recent-hands"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- toast -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
