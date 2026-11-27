@@ -99,18 +99,30 @@ function eval5(cards) {
 
 // Best 5-card hand from 5..7 cards.
 function evaluate(cards) {
+  return bestHand(cards).score;
+}
+
+/**
+ * Best 5-card subset of cards (5..7).
+ * Returns { score, cards: best5, indices: [i0..i4] into input array }
+ */
+function bestHand(cards) {
   if (cards.length < 5) throw new Error('need at least 5 cards');
-  if (cards.length === 5) return eval5(cards);
-  let best = 0;
+  if (cards.length === 5) {
+    return { score: eval5(cards), cards: cards.slice(), indices: [0, 1, 2, 3, 4] };
+  }
+  let bestScore = 0;
+  let bestIndices = null;
   const n = cards.length;
-  // C(7,5)=21, C(6,5)=6 — small
   const idx = [0, 1, 2, 3, 4];
-  const combo = (k) => {
+  const combo = () => {
     const five = [];
     for (let i = 0; i < 5; i++) five.push(cards[idx[i]]);
     const s = eval5(five);
-    if (s > best) best = s;
-    // next combination
+    if (s > bestScore) {
+      bestScore = s;
+      bestIndices = idx.slice();
+    }
     let i = 4;
     while (i >= 0 && idx[i] === n - 5 + i) i--;
     if (i < 0) return false;
@@ -119,7 +131,11 @@ function evaluate(cards) {
     return true;
   };
   while (combo()) { /* iterate */ }
-  return best;
+  return {
+    score: bestScore,
+    cards: bestIndices.map(i => cards[i]),
+    indices: bestIndices,
+  };
 }
 
 const CATEGORY_NAMES = [
@@ -136,4 +152,4 @@ function category(score) {
   return Math.floor(score / 16 ** 5);
 }
 
-module.exports = { evaluate, describe, category, HIGH_CARD, PAIR, TWO_PAIR, THREE_KIND, STRAIGHT, FLUSH, FULL_HOUSE, FOUR_KIND, STRAIGHT_FLUSH };
+module.exports = { evaluate, bestHand, describe, category, HIGH_CARD, PAIR, TWO_PAIR, THREE_KIND, STRAIGHT, FLUSH, FULL_HOUSE, FOUR_KIND, STRAIGHT_FLUSH };

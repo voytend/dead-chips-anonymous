@@ -369,8 +369,25 @@ function handleMessage(ws, msg) {
         bots: msg.bots,
       });
       if (!r.ok) return send(ws, { type: 'error', error: r.error });
-      // Equal default buy-in: everyone sits with the same stack.
-      // Top the account up to at least the buy-in, then move exactly that to the table.
+      const table = lobby.getTable(r.tableId);
+      table.defaultBuyIn = db.DEFAULT_BUY_IN;
+      const seat = table.findSeat(meta.username);
+
+      // Already seated (e.g. rejoin / reconnect): do NOT reset stack mid-hand —
+      // that mints chips while their contributions are still in the pot.
+      const inLiveHand = table.phase !== 'idle' && table.phase !== 'hand_over' && table.phase !== 'showdown';
+      if (seat >= 0 && table.seats[seat] && inLiveHand) {
+        // clear leavePending if they came back; keep existing stack
+        table.seats[seat].leavePending = false;
+        table.seats[seat].connected = true;
+        meta.tableId = String(r.tableId);
+        clients.set(ws, meta);
+        send(ws, { type: 'joined', tableId: r.tableId, seat, chips: table.serialize(meta.username) });
+        broadcastTableState(r.tableId);
+        return;
+      }
+
+      // Equal default buy-in: top account to buy-in, move exactly that to the table.
       db.ensureBalance(meta.username, db.DEFAULT_BUY_IN);
       const accountChips = db.getChips(meta.username);
       const requested = Number(msg.buyIn) > 0 ? Math.floor(msg.buyIn) : db.DEFAULT_BUY_IN;
@@ -378,12 +395,17 @@ function handleMessage(ws, msg) {
       if (bringIn <= 0) {
         return send(ws, { type: 'error', error: 'Not enough chips' });
       }
+      // If already seated between hands, return old stack to account first (no double-count).
+      if (seat >= 0 && table.seats[seat]) {
+        const old = table.seats[seat].stack;
+        if (old > 0) db.adjustChips(meta.username, old);
+        table.seats[seat].stack = 0;
+      }
       db.adjustChips(meta.username, -bringIn);
-      const table = lobby.getTable(r.tableId);
-      table.defaultBuyIn = db.DEFAULT_BUY_IN;
-      const seat = table.findSeat(meta.username);
       if (seat >= 0 && table.seats[seat]) {
         table.seats[seat].stack = bringIn;
+        table.seats[seat].leavePending = false;
+        table.seats[seat].connected = true;
       } else {
         table.sit(meta.username, bringIn);
       }
@@ -397,23 +419,33 @@ function handleMessage(ws, msg) {
     }
 
     case 'leave': {
-      if (!meta.username) return;
-      const tid = meta.tableId;
-      if (tid) {
-        const table = lobby.getTable(tid);
-        if (table) {
-          const seat = table.findSeat(meta.username);
-          if (seat >= 0 && table.seats[seat] && !table.seats[seat].leavePending) {
-            // return stack now (not in a live hand)
-            db.adjustChips(meta.username, table.seats[seat].stack);
-            table.seats[seat].stack = 0;
+      if (!meta.username) return send(ws, { type: 'error', error: 'Not authenticated' });
+      try {
+        const tid = meta.tableId;
+        if (tid) {
+          const table = lobby.getTable(tid);
+          if (table) {
+            const seat = table.findSeat(meta.username);
+            if (seat >= 0 && table.seats[seat] && !table.seats[seat].leavePending) {
+              const hp = table.handPlayers.find(p => p.seat === seat);
+              const inLiveHand = hp &&
+                table.phase !== 'idle' && table.phase !== 'hand_over' && table.phase !== 'showdown';
+              if (!inLiveHand) {
+                // return stack now (not in a live hand)
+                db.adjustChips(meta.username, table.seats[seat].stack);
+                table.seats[seat].stack = 0;
+              }
+              // mid-hand: table.leave marks leavePending; seat_cleared returns stack after hand
+            }
           }
-          // if leavePending (mid-hand), chips return on seat_cleared event
+          lobby.leave(meta.username);
         }
-        lobby.leave(meta.username);
+      } catch (e) {
+        console.error('leave error', e);
       }
       meta.tableId = null;
       clients.set(ws, meta);
+      // ALWAYS ack so the UI can return to the lobby
       send(ws, { type: 'left', chips: db.getChips(meta.username) });
       broadcastLobby();
       return;
@@ -444,20 +476,31 @@ function handleMessage(ws, msg) {
 
     case 'accept_invite': {
       if (!meta.username) return;
+      // leave current table first (same as join) so we don't stack-hop with chips
+      if (meta.tableId) lobby.leave(meta.username);
       const r = lobby.acceptInvite(meta.username, msg.code);
       if (!r.ok) return send(ws, { type: 'error', error: r.error });
       db.ensureBalance(meta.username, db.DEFAULT_BUY_IN);
       const accountChips = db.getChips(meta.username);
       const requested = Number(msg.buyIn) > 0 ? Math.floor(msg.buyIn) : db.DEFAULT_BUY_IN;
       const bringIn = Math.min(accountChips, Math.max(requested, 0));
+      if (bringIn <= 0) return send(ws, { type: 'error', error: 'Not enough chips' });
       db.adjustChips(meta.username, -bringIn);
       const table = lobby.getTable(r.tableId);
       table.defaultBuyIn = db.DEFAULT_BUY_IN;
       const seat = table.findSeat(meta.username);
-      if (seat >= 0 && table.seats[seat]) table.seats[seat].stack = bringIn;
+      if (seat >= 0 && table.seats[seat]) {
+        const old = table.seats[seat].stack;
+        if (old > 0) db.adjustChips(meta.username, old);
+        table.seats[seat].stack = bringIn;
+        table.seats[seat].leavePending = false;
+        table.seats[seat].connected = true;
+      } else {
+        table.sit(meta.username, bringIn);
+      }
       meta.tableId = String(r.tableId);
       clients.set(ws, meta);
-      send(ws, { type: 'joined', tableId: r.tableId, seat: r.seat, chips: table.serialize(meta.username) });
+      send(ws, { type: 'joined', tableId: r.tableId, seat: table.findSeat(meta.username), chips: table.serialize(meta.username) });
       broadcastTableState(r.tableId);
       broadcastLobby();
       return;
@@ -475,8 +518,11 @@ function handleMessage(ws, msg) {
       if (!meta.username || !meta.tableId) return;
       const table = lobby.getTable(meta.tableId);
       if (!table) return;
+      // bust top-up: ensure account can cover a default buy-in, then move it to the table
+      db.ensureBalance(meta.username, db.DEFAULT_BUY_IN);
       const account = db.getChips(meta.username);
-      const amount = Math.min(msg.amount || 0, account);
+      const want = Number(msg.amount) > 0 ? Math.floor(msg.amount) : db.DEFAULT_BUY_IN;
+      const amount = Math.min(want, account);
       if (amount > 0) {
         db.adjustChips(meta.username, -amount);
         table.addChips(meta.username, amount);

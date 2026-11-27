@@ -324,6 +324,145 @@ body {
 .winpct-toggle input { accent-color: var(--felt); width: 16px; height: 16px; cursor: pointer; }
 .winpct-toggle em { color: var(--gold); font-style: normal; font-size: 12px; }
 
+/* showdown recap modal — stays until OK */
+.showdown-modal-content {
+  text-align: center;
+  min-width: 340px;
+}
+.showdown-modal-content #showdown-banner {
+  background: transparent;
+  border: none;
+  padding: 0;
+  max-width: none;
+  margin: 0;
+}
+.showdown-ok-row {
+  margin-top: 18px;
+  display: flex;
+  justify-content: center;
+}
+.showdown-ok-row .btn {
+  min-width: 140px;
+  font-size: 16px;
+  font-weight: 700;
+  padding: 12px 24px;
+}
+.showdown-banner .sd-winner,
+#showdown-banner .sd-winner {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--gold);
+  margin-bottom: 6px;
+}
+#showdown-banner .sd-sub {
+  font-size: 14px;
+  color: var(--text);
+  margin: 8px 0;
+}
+#showdown-banner .sd-cards {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+#showdown-banner .sd-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  color: var(--muted);
+  margin-top: 10px;
+}
+#showdown-banner .sd-row {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+#showdown-banner .sd-row:first-of-type {
+  border-top: none;
+}
+#showdown-banner .sd-cards .card.in-best {
+  outline: 3px solid var(--gold);
+  outline-offset: 2px;
+  box-shadow: 0 0 12px rgba(240, 193, 75, 0.75);
+  transform: translateY(-3px);
+}
+#showdown-banner .sd-legend {
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--gold);
+}
+#showdown-banner .sd-empty {
+  color: var(--muted);
+  font-size: 13px;
+}
+.bust-actions {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  margin-top: 16px;
+}
+.bust-actions .btn {
+  min-width: 140px;
+  font-size: 15px;
+  font-weight: 700;
+  padding: 12px 20px;
+}
+#showdown-banner .card {
+  width: 48px;
+  height: 68px;
+  font-size: 16px;
+}
+#showdown-banner .card .suit { font-size: 18px; }
+
+.showdown-banner {
+  margin-top: 10px;
+  padding: 10px 14px;
+  background: rgba(0, 0, 0, 0.55);
+  border: 1px solid var(--gold);
+  border-radius: 10px;
+  text-align: center;
+  max-width: 560px;
+  margin-left: auto;
+  margin-right: auto;
+}
+.showdown-banner .sd-winner {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--gold);
+  margin-bottom: 4px;
+}
+.showdown-banner .sd-sub {
+  font-size: 12px;
+  color: #cfe8d8;
+  margin-bottom: 8px;
+}
+.showdown-banner .sd-cards {
+  display: flex;
+  gap: 6px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.showdown-banner .sd-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+/* board cards that make up the shown best hand */
+.card.in-best {
+  outline: 2px solid var(--gold);
+  outline-offset: 1px;
+  box-shadow: 0 0 10px rgba(240, 193, 75, 0.65);
+}
+.card.in-best-winner {
+  outline: 3px solid #6fd88a;
+  outline-offset: 1px;
+  box-shadow: 0 0 12px rgba(111, 216, 138, 0.7);
+}
+
 .seats {
   position: absolute; inset: 0; pointer-events: none;
   z-index: 3;

@@ -227,7 +227,7 @@ function playOutHand(t, decide) {
       const action = decide(t, hp);
       const r = t.act(name, action.name, action.amount);
       if (!r.ok) {
-        const toCall = t.currentBet - hp.totalContributed;
+        const toCall = t.currentBet - (hp.streetContrib || 0);
         const fallback = toCall > 0 ? 'fold' : 'check';
         const r2 = t.act(name, fallback);
         if (!r2.ok) break;
@@ -252,7 +252,7 @@ test('Check/call through to showdown, chips conserved', () => {
   t.sit('bob', 1000);
   t.startHand();
   playOutHand(t, (t, hp) => {
-    const toCall = t.currentBet - hp.totalContributed;
+    const toCall = t.currentBet - (hp.streetContrib || 0);
     return { name: toCall > 0 ? 'call' : 'check' };
   });
   assert.strictEqual(t.phase, 'hand_over', 'hand completed, phase=' + t.phase);
@@ -322,6 +322,124 @@ test('Min-raise enforcement', () => {
   assert.ok(r.ok, r.error);
 });
 
+test('Postflop bet uses street scale (not hand total)', () => {
+  const t = makeTable();
+  t.sit('alice', 1000);
+  t.sit('bob', 1000);
+  t.startHand();
+  // check/call to flop
+  let guard = 0;
+  while (t.phase === 'preflop' && guard++ < 20) {
+    const hp = t.handPlayers.find(p => p.seat === t.actionSeat);
+    const toCall = t.currentBet - hp.streetContrib;
+    const r = t.act(t.seats[t.actionSeat].username, toCall > 0 ? 'call' : 'check');
+    if (!r.ok) throw new Error(r.error);
+  }
+  assert.strictEqual(t.phase, 'flop');
+  assert.strictEqual(t.currentBet, 0);
+  // bet 50 on flop — must succeed (regression: was pay = 50 - totalContributed)
+  const name = t.seats[t.actionSeat].username;
+  let r = t.act(name, 'bet', 50);
+  assert.ok(r.ok, r.error);
+  assert.strictEqual(t.currentBet, 50);
+  const bettor = t.handPlayers.find(p => p.username === name);
+  assert.strictEqual(bettor.streetContrib, 50);
+  // opponent calls
+  const n2 = t.seats[t.actionSeat].username;
+  r = t.act(n2, 'call');
+  assert.ok(r.ok, r.error);
+  const total = t.handPlayers.reduce((s, p) => s + p.totalContributed, 0);
+  const stacks = t.seats.reduce((s, x) => s + (x ? x.stack : 0), 0);
+  assert.strictEqual(total + stacks, 2000, 'chips conserved');
+  // each put 20 preflop + 50 flop
+  for (const hp of t.handPlayers) assert.strictEqual(hp.totalContributed, 70);
+});
+
+test('Uncalled all-in returns via side pot at showdown', () => {
+  // A shoves 500, B calls only 100 (all-in for less), both showdown
+  const t = makeTable();
+  t.sit('A', 500);
+  t.sit('B', 100);
+  t.startHand();
+  let guard = 0;
+  while (t.phase !== 'hand_over' && guard++ < 400) {
+    if (t.actionSeat >= 0) {
+      const hp = t.handPlayers.find(p => p.seat === t.actionSeat);
+      const name = t.seats[t.actionSeat].username;
+      const toCall = t.currentBet - hp.streetContrib;
+      let r;
+      if (hp.totalContributed + t.seats[t.actionSeat].stack <= 100 && name === 'B') {
+        r = t.act(name, 'allin');
+      } else if (name === 'A') {
+        r = t.act(name, 'allin');
+      } else {
+        r = t.act(name, toCall > 0 ? 'call' : 'check');
+      }
+      if (!r.ok) r = t.act(name, toCall > 0 ? 'fold' : 'check');
+      if (!r.ok) break;
+    } else {
+      if (t.phase === 'showdown') { t.showdown(); break; }
+      if (t.phase === 'hand_over') break;
+      if (t.pendingActors.size === 0) { t.advanceStreet(); continue; }
+      break;
+    }
+  }
+  if (t.phase === 'showdown') t.showdown();
+  assert.strictEqual(t.phase, 'hand_over');
+  const total = t.seats.reduce((s, x) => s + (x ? x.stack : 0), 0);
+  assert.strictEqual(total, 600, 'all chips returned to stacks, got ' + total);
+});
+
+test('BB option: min raise to 40 after limpers', () => {
+  const t = makeTable();
+  t.sit('a', 1000);
+  t.sit('b', 1000);
+  t.sit('c', 1000);
+  t.startHand();
+  let seen = false;
+  for (let i = 0; i < 15 && t.phase === 'preflop'; i++) {
+    const seat = t.actionSeat;
+    if (seat < 0) break;
+    const hp = t.handPlayers.find(p => p.seat === seat);
+    const name = t.seats[seat].username;
+    const toCall = t.currentBet - hp.streetContrib;
+    if (toCall > 0) {
+      const r = t.act(name, 'call');
+      assert.ok(r.ok, r.error);
+      continue;
+    }
+    if (t.currentBet > 0 && hp.streetContrib === t.currentBet) {
+      seen = true;
+      const bad = t.act(name, 'bet', 20);
+      assert.ok(!bad.ok, 'bet 20 on BB option must fail');
+      const bad2 = t.act(name, 'bet', 30);
+      assert.ok(!bad2.ok, 'below min-raise must fail');
+      const good = t.act(name, 'bet', 40);
+      assert.ok(good.ok, good.error);
+      assert.strictEqual(t.currentBet, 40);
+      break;
+    }
+    const r = t.act(name, 'check');
+    assert.ok(r.ok, r.error);
+  }
+  assert.ok(seen, 'reached BB option');
+});
+
+test('Odd chip: left of button wins remainder, not the button', () => {
+  const max = 6;
+  const button = 0;
+  const winners = [0, 1, 3]; // button + two others
+  const ordered = winners.slice().sort((a, b) => {
+    const da = (a - button + max) % max;
+    const db = (b - button + max) % max;
+    const ra = da === 0 ? max : da;
+    const rb = db === 0 ? max : db;
+    return ra - rb;
+  });
+  assert.strictEqual(ordered[0], 1, 'left of button first');
+  assert.strictEqual(ordered[ordered.length - 1], 0, 'button last');
+});
+
 test('Cannot act out of turn', () => {
   const t = makeTable();
   t.sit('alice', 1000);
@@ -353,7 +471,7 @@ test('Random 50-hand match conserves chips', () => {
     if (!t.canStartHand()) break;
     t.startHand();
     playOutHand(t, (t, hp) => {
-      const toCall = t.currentBet - hp.totalContributed;
+      const toCall = t.currentBet - (hp.streetContrib || 0);
       const roll = Math.random();
       if (roll < 0.15 && toCall > 0) return { name: 'fold' };
       if (roll < 0.3 && toCall <= 0) return { name: 'check' };

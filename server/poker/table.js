@@ -1,7 +1,7 @@
 'use strict';
 const crypto = require('crypto');
 const { shuffledDeck } = require('./deck');
-const { evaluate, describe, category } = require('./evaluator');
+const { evaluate, bestHand, describe, category } = require('./evaluator');
 const { buildPots } = require('./pots');
 const ai = require('./ai');
 
@@ -233,7 +233,8 @@ class PokerTable {
       holeCards: [],
       folded: false,
       allIn: false,
-      totalContributed: 0,
+      totalContributed: 0,  // hand total (pots / side pots)
+      streetContrib: 0,     // this betting round only (matches currentBet)
       lastAction: null,
       wonAmount: 0,
     }));
@@ -296,6 +297,7 @@ class PokerTable {
     const pay = Math.min(amount, player.stack);
     player.stack -= pay;
     hp.totalContributed += pay;
+    hp.streetContrib += pay;
     hp.lastAction = label;
     if (player.stack === 0) hp.allIn = true;
   }
@@ -360,18 +362,19 @@ class PokerTable {
         break;
       }
       case 'check': {
-        const toCall = this.currentBet - hp.totalContributed;
+        const toCall = this.currentBet - hp.streetContrib;
         if (toCall > 0) return { ok: false, error: 'Cannot check — there is a bet' };
         hp.lastAction = 'check';
         this.pendingActors.delete(seat);
         break;
       }
       case 'call': {
-        const toCall = this.currentBet - hp.totalContributed;
+        const toCall = this.currentBet - hp.streetContrib;
         if (toCall <= 0) return { ok: false, error: 'Nothing to call — check instead' };
         const pay = Math.min(toCall, player.stack);
         player.stack -= pay;
         hp.totalContributed += pay;
+        hp.streetContrib += pay;
         hp.lastAction = 'call';
         if (player.stack === 0) hp.allIn = true;
         this.pendingActors.delete(seat);
@@ -379,41 +382,45 @@ class PokerTable {
       }
       case 'bet':
       case 'raise': {
-        const toCall = this.currentBet - hp.totalContributed;
-        // amount = total raise-to for this round (standard "raise to" semantics)
-        // Frontend sends the absolute bet/raise-to total for the round.
+        // amount = raise-to / bet-to for THIS street (same scale as currentBet)
+        const toCall = this.currentBet - hp.streetContrib;
+        const maxTo = hp.streetContrib + player.stack;
+        // BB option: toCall === 0 but currentBet > 0 (already matched the blind) — still a raise
+        const isRaiseOverBet = toCall > 0 || (this.currentBet > 0 && action === 'bet');
         let raiseTo;
-        if (action === 'bet') {
-          if (toCall > 0) return { ok: false, error: 'Cannot bet — facing a bet; use raise' };
+
+        if (!isRaiseOverBet) {
+          // true bet into an empty street (currentBet === 0)
           if (amount == null || !Number.isFinite(amount)) return { ok: false, error: 'Bet amount required' };
           raiseTo = Math.floor(amount);
           if (raiseTo < this.bigBlind) return { ok: false, error: `Min bet is ${this.bigBlind}` };
-          if (raiseTo > hp.totalContributed + player.stack) return { ok: false, error: 'Insufficient stack' };
+          if (raiseTo > maxTo) return { ok: false, error: 'Insufficient stack' };
         } else {
-          if (toCall <= 0) return { ok: false, error: 'Nothing to raise — use bet' };
+          // raise (includes facing a bet, and BB option via 'bet')
+          if (toCall <= 0 && action === 'raise') return { ok: false, error: 'Nothing to raise — use bet' };
           if (amount == null || !Number.isFinite(amount)) return { ok: false, error: 'Raise amount required' };
           raiseTo = Math.floor(amount);
           const minRaiseTo = this.currentBet + this.minRaise;
-          if (raiseTo < minRaiseTo && raiseTo < hp.totalContributed + player.stack) {
+          // short all-in below min-raise is allowed
+          if (raiseTo < minRaiseTo && raiseTo < maxTo) {
             return { ok: false, error: `Min raise to ${minRaiseTo}` };
           }
-          if (raiseTo > hp.totalContributed + player.stack) return { ok: false, error: 'Insufficient stack' };
+          if (raiseTo > maxTo) return { ok: false, error: 'Insufficient stack' };
         }
 
-        const pay = raiseTo - hp.totalContributed;
+        const pay = raiseTo - hp.streetContrib;
         if (pay <= 0) return { ok: false, error: 'Invalid raise amount' };
         player.stack -= pay;
         hp.totalContributed += pay;
+        hp.streetContrib += pay;
 
         const wasAllIn = player.stack === 0;
-        // If raise doesn't increase currentBet by minRaise (short all-in), minRaise stays.
         const increase = raiseTo - this.currentBet;
         if (increase > 0) {
           if (increase >= this.minRaise) {
             this.minRaise = increase;
           }
           this.currentBet = raiseTo;
-          // Re-open action for everyone else still pending (not the agressor)
           for (const other of this.handPlayers) {
             if (other.seat !== seat && !other.folded && !other.allIn) {
               this.pendingActors.add(other.seat);
@@ -421,20 +428,21 @@ class PokerTable {
           }
           this.lastAggressor = seat;
         }
-        hp.lastAction = action === 'bet' ? 'bet' : (wasAllIn ? 'all_in' : 'raise');
+        if (wasAllIn) hp.lastAction = 'all_in';
+        else if (toCall > 0) hp.lastAction = 'raise';
+        else hp.lastAction = 'bet';
         if (wasAllIn) hp.allIn = true;
         this.pendingActors.delete(seat);
         break;
       }
       case 'allin': {
-        // all-in as a raise-to / call whatever stack allows
-        const maxTotal = hp.totalContributed + player.stack;
-        const toCall = this.currentBet - hp.totalContributed;
-        if (toCall >= 0 && maxTotal > this.currentBet) {
-          // it's a raise
-          const increase = maxTotal - this.currentBet;
+        // Put entire stack in; acts as call, or raise if it exceeds currentBet this street
+        const maxTo = hp.streetContrib + player.stack;
+        const toCall = this.currentBet - hp.streetContrib;
+        if (maxTo > this.currentBet) {
+          const increase = maxTo - this.currentBet;
           if (increase >= this.minRaise) this.minRaise = increase;
-          this.currentBet = maxTotal;
+          this.currentBet = maxTo;
           for (const other of this.handPlayers) {
             if (other.seat !== seat && !other.folded && !other.allIn) {
               this.pendingActors.add(other.seat);
@@ -442,14 +450,14 @@ class PokerTable {
           }
           this.lastAggressor = seat;
           hp.lastAction = 'all_in';
-        } else if (toCall > 0) {
-          hp.lastAction = 'all_in';
         } else {
+          // all-in for less than (or equal to) the bet — call
           hp.lastAction = 'all_in';
         }
         const pay = player.stack;
         player.stack = 0;
         hp.totalContributed += pay;
+        hp.streetContrib += pay;
         hp.allIn = true;
         this.pendingActors.delete(seat);
         break;
@@ -552,7 +560,10 @@ class PokerTable {
     }
 
     // Reset betting round
-    for (const hp of this.handPlayers) hp.lastAction = null;
+    for (const hp of this.handPlayers) {
+      hp.lastAction = null;
+      hp.streetContrib = 0;
+    }
     this.currentBet = 0;
     this.minRaise = this.bigBlind;
 
@@ -603,10 +614,23 @@ class PokerTable {
     const pots = buildPots(this.handPlayers);
     const results = [];
 
-    // Evaluate hands for all non-folded
+    // Evaluate hands for all non-folded; keep best-5 for UI highlight
     const scores = new Map();
+    const bests = new Map();
     for (const hp of this.livePlayers()) {
-      scores.set(hp.seat, evaluate([...hp.holeCards, ...this.board]));
+      const bh = bestHand([...hp.holeCards, ...this.board]);
+      scores.set(hp.seat, bh.score);
+      const holeN = hp.holeCards.length;
+      // which board indices (0..4) are in the best 5?
+      const boardUsed = bh.indices
+        .filter(i => i >= holeN)
+        .map(i => i - holeN);
+      bests.set(hp.seat, {
+        cards: bh.cards,
+        indices: bh.indices,
+        boardUsed,
+        holeUsed: bh.indices.filter(i => i < holeN).map(i => i), // indices into hole cards
+      });
     }
 
     let totalDistributed = 0;
@@ -626,13 +650,17 @@ class PokerTable {
       }
       if (winners.length === 0) continue;
 
-      // Split pot — odd chips to first winner after button (standard)
+      // Split pot — odd chips to first winner left of the button (TDA-style)
       const share = Math.floor(pot.amount / winners.length);
       let remainder = pot.amount - share * winners.length;
-      // order winners by seat distance from button
-      const ordered = winners.slice().sort((a, b) =>
-        this.seatDistanceFromButton(a.seat) - this.seatDistanceFromButton(b.seat)
-      );
+      // button last; left of button first
+      const ordered = winners.slice().sort((a, b) => {
+        const da = (a.seat - this.button + this.maxPlayers) % this.maxPlayers;
+        const db = (b.seat - this.button + this.maxPlayers) % this.maxPlayers;
+        const ra = da === 0 ? this.maxPlayers : da;
+        const rb = db === 0 ? this.maxPlayers : db;
+        return ra - rb;
+      });
       for (let i = 0; i < ordered.length; i++) {
         let amt = share;
         if (remainder > 0) { amt += 1; remainder -= 1; }
@@ -648,6 +676,7 @@ class PokerTable {
           amount: share + (ordered.indexOf(w) === 0 ? Math.min(1, pot.amount - share * winners.length) : 0),
           handName: describe(best),
           handScore: best,
+          boardUsed: bests.get(w.seat) ? bests.get(w.seat).boardUsed : [],
         })),
       });
     }
@@ -666,13 +695,19 @@ class PokerTable {
       showdown: true,
       board: this.board.slice(),
       pots: results,
-      hands: this.livePlayers().map(p => ({
-        username: p.username,
-        cards: p.holeCards,
-        handName: describe(scores.get(p.seat)),
-        handScore: scores.get(p.seat),
-        won: p.wonAmount,
-      })),
+      hands: this.livePlayers().map(p => {
+        const bh = bests.get(p.seat);
+        return {
+          username: p.username,
+          cards: p.holeCards,
+          handName: describe(scores.get(p.seat)),
+          handScore: scores.get(p.seat),
+          won: p.wonAmount,
+          best: bh ? bh.cards : [],
+          boardUsed: bh ? bh.boardUsed : [],
+          holeUsed: bh ? bh.holeUsed : [],
+        };
+      }),
     });
     this.finishHand();
   }
@@ -714,10 +749,16 @@ class PokerTable {
     const pause = Number.isFinite(pauseCfg) ? pauseCfg : 250;
     this.startTimer = setTimeout(() => {
       this.startTimer = null;
-      // top up broke bots just before the next deal (house money, after prior hand settled)
-      for (const s of this.seats) {
-        if (s && s.isBot && s.stack < this.bigBlind * 10) {
-          s.stack = this.bigBlind * 100;
+      // House money for broke bots ONLY when the table can't deal without them.
+      // Never inflate totals when enough stacks are already playable.
+      const playable = this.seats.filter(s =>
+        s && (s.isBot || s.connected) && !s.sittingOut && s.stack >= this.bigBlind
+      );
+      if (playable.length < 2) {
+        for (const s of this.seats) {
+          if (s && s.isBot && s.stack < this.bigBlind * 10) {
+            s.stack = this.bigBlind * 100;
+          }
         }
       }
       this.maybeStartHand();
@@ -743,7 +784,7 @@ class PokerTable {
       // auto-check or auto-fold
       const hp = this.handPlayers.find(p => p.seat === this.actionSeat);
       if (!hp || hp.folded || hp.allIn) return;
-      const toCall = this.currentBet - hp.totalContributed;
+      const toCall = this.currentBet - hp.streetContrib;
       if (toCall <= 0) {
         this.act(hp.username, 'check');
       } else {
@@ -787,7 +828,7 @@ class PokerTable {
     const hp = this.handPlayers.find(p => p.seat === seat);
     if (!player || !hp || hp.folded || hp.allIn) return;
 
-    const toCall = this.currentBet - hp.totalContributed;
+    const toCall = this.currentBet - hp.streetContrib;
     const pot = this.handPlayers.reduce((s, p) => s + p.totalContributed, 0);
     const board = this.board;
 
@@ -856,6 +897,7 @@ class PokerTable {
         folded: hp ? hp.folded : false,
         allIn: hp ? hp.allIn : false,
         totalContributed: hp ? hp.totalContributed : 0,
+        streetContrib: hp ? hp.streetContrib : 0,
         lastAction: hp ? hp.lastAction : null,
         isButton: this.button === i,
         isActing: this.actionSeat === i && this.phase !== PHASE.IDLE && this.phase !== PHASE.HAND_OVER,

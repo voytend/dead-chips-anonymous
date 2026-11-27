@@ -10,6 +10,8 @@ let betMode = 'raise'; // 'bet' | 'raise'
 let toastTimer = null;
 // session start for "this session" profile stats (ms epoch)
 let sessionStart = Number(localStorage.getItem('poker_session_start')) || 0;
+// last showdown for board highlight / banner (cleared on next hand_start)
+let lastShowdown = null;
 
 const $ = (id) => document.getElementById(id);
 const SUITS = ['♠', '♥', '♦', '♣'];
@@ -212,6 +214,8 @@ function handleGameEvent(ev) {
   if (!ev) return;
   switch (ev.type) {
     case 'hand_start':
+      lastShowdown = null;
+      clearBoardHighlight();
       addLog(`— Hand #${ev.handNumber} —`);
       break;
     case 'action': {
@@ -226,12 +230,33 @@ function handleGameEvent(ev) {
       if (ev.uncontested) {
         addLog(`${ev.winner} wins ${ev.amount} (uncalled)`);
         toast(`${ev.winner} wins ${ev.amount}`);
+        showShowdownBanner({
+          winner: ev.winner,
+          amount: ev.amount,
+          uncontested: true,
+        });
       } else {
+        lastShowdown = ev;
+        const pot0 = (ev.pots && ev.pots[0]) || null;
+        const winnerNames = (ev.pots || []).flatMap(p => p.winners.map(w => w.username));
+        const winnerHands = (ev.pots || []).map(p => p.winners[0] && p.winners[0].handName).filter(Boolean);
         for (const h of ev.hands || []) {
           if (h.won > 0) addLog(`${h.username} wins ${h.won} with ${h.handName}`);
         }
         const me = (ev.hands || []).find(h => h.username === username);
         if (me) toast(me.won > 0 ? `You win ${me.won}! (${me.handName})` : `You lose — ${me.handName}`, me.won > 0 ? false : true);
+        showShowdownBanner({
+          winner: [...new Set(winnerNames)].join(', '),
+          handName: [...new Set(winnerHands)].join(' / '),
+          amount: pot0 ? pot0.potAmount : null,
+          me: me || null,
+          hands: ev.hands || [],
+          pots: ev.pots || [],
+          board: ev.board || [],
+        });
+        highlightBoard(ev);
+        // If we busted, offer leave/rebuy after they dismiss the showdown OK
+        maybePromptBusted();
       }
       break;
     case 'table_update':
@@ -246,6 +271,285 @@ function addLog(line) {
   el.textContent = line;
   $('log-entries').prepend(el);
   while ($('log-entries').children.length > 60) $('log-entries').lastChild.remove();
+}
+
+// ---------- showdown recap banner ----------
+function cardMini(c, cls) {
+  const d = document.createElement('div');
+  d.className = 'card ' + (SUIT_CLASS[c.suit] || 'black') + (cls ? ' ' + cls : '');
+  d.innerHTML = `<span class="rank">${RANKS[c.rank]}</span><span class="suit">${SUITS[c.suit]}</span>`;
+  return d;
+}
+
+function hideShowdownBanner() {
+  const modal = $('showdown-modal');
+  if (modal) modal.classList.add('hidden');
+  const el = $('showdown-banner');
+  if (el) el.innerHTML = '';
+}
+
+function showShowdownBanner(data) {
+  const modal = $('showdown-modal');
+  const el = $('showdown-banner');
+  if (!modal || !el) return;
+  modal.classList.remove('hidden');
+
+  const winnerLine = data.uncontested
+    ? `🏆 ${esc(data.winner)} wins ${data.amount} — everyone else folded`
+    : `🏆 ${esc(data.winner || '?')} wins${data.handName ? ' with ' + esc(data.handName) : ''}${data.amount != null ? ` (${data.amount})` : ''}`;
+
+  if (data.uncontested) {
+    // still show your hole cards as a reminder
+    let extraId = '';
+    const myCards = (tableState && tableState.mySeat >= 0 &&
+      tableState.players[tableState.mySeat] && tableState.players[tableState.mySeat].holeCards) || null;
+    if (myCards && myCards.length) {
+      extraId = `
+      <div class="sd-row">
+        <div class="sd-label">Your hand${data.winner ? ` — ${esc(data.winner)} took the pot` : ''}</div>
+        <div class="sd-cards" id="sd-my-row"></div>
+      </div>`;
+    }
+    el.innerHTML = `<div class="sd-winner">${winnerLine}</div>${extraId}`;
+    if (extraId && myCards && myCards.length) {
+      const myRow = $('sd-my-row');
+      if (myRow) myCards.forEach(c => myRow.appendChild(cardMini(c)));
+    }
+    return;
+  }
+
+  const board = data.board || [];
+  const hands = data.hands || [];
+  const key = c => c.rank + '/' + c.suit;
+  const usedKeys = arr => {
+    const s = new Set();
+    (arr || []).forEach(c => s.add(key(c)));
+    return s;
+  };
+  const holeIdxSet = (hand) => {
+    const idx = new Set();
+    const hole = hand.cards || [];
+    const bestKeys = usedKeys(hand.best);
+    hole.forEach((c, i) => { if (bestKeys.has(key(c))) idx.add(i); });
+    return idx;
+  };
+
+  const myHand = hands.find(h => h.username === username) || null;
+
+  // your hole cards even if you folded (not in hands[])
+  let myCards = myHand && myHand.cards ? myHand.cards : null;
+  if ((!myCards || !myCards.length) && tableState && tableState.mySeat >= 0) {
+    const p = tableState.players[tableState.mySeat];
+    if (p && p.holeCards && p.holeCards.length) myCards = p.holeCards;
+  }
+
+  // every player who won any pot (main + side can differ)
+  const winNames = [];
+  for (const p of data.pots || []) {
+    for (const w of p.winners || []) {
+      if (!winNames.includes(w.username)) winNames.push(w.username);
+    }
+  }
+  const winningHands = winNames
+    .map(n => hands.find(h => h.username === n && h.best && h.best.length))
+    .filter(Boolean);
+
+  const rows = [];
+
+  // 1) All winning hands (main + side pots may differ)
+  if (winningHands.length) {
+    winningHands.forEach((wh, i) => {
+      const label = winningHands.length > 1
+        ? `Winning hand ${i + 1} — ${esc(wh.username)}: ${esc(wh.handName)}`
+        : `Winning hand — ${esc(wh.username)}: ${esc(wh.handName)}`;
+      rows.push(`
+        <div class="sd-row">
+          <div class="sd-label">${label}</div>
+          <div class="sd-cards" id="sd-win-row-${i}"></div>
+        </div>`);
+    });
+  }
+
+  // 2) Board — always when community cards exist
+  if (board.length) {
+    rows.push(`
+      <div class="sd-row">
+        <div class="sd-label">Board</div>
+        <div class="sd-cards" id="sd-board-row"></div>
+      </div>`);
+  }
+
+  // 3) ALWAYS your hand + your best (even if you lost / folded)
+  if (myCards && myCards.length) {
+    const bestText = myHand
+      ? `Your best: <strong>${esc(myHand.handName)}</strong>${myHand.won > 0 ? ' — you won!' : ' — you lost'}`
+      : 'Your hand';
+    rows.push(`
+      <div class="sd-row">
+        <div class="sd-label">${bestText}</div>
+        <div class="sd-cards" id="sd-my-row"></div>
+      </div>`);
+  }
+
+  // 4) Winner's hole cards (if different from yours / you weren't in showdown)
+  const otherWinner = winningHands.find(wh => wh.username !== username && wh.cards && wh.cards.length);
+  if (otherWinner && !myHand) {
+    rows.push(`
+      <div class="sd-row">
+        <div class="sd-label">${esc(otherWinner.username)}’s cards — ${esc(otherWinner.handName)}</div>
+        <div class="sd-cards" id="sd-hole-row"></div>
+      </div>`);
+  }
+
+  rows.push(`<div class="sd-legend">Highlighted cards make the best 5</div>`);
+
+  el.innerHTML = `<div class="sd-winner">${winnerLine}</div>${rows.join('')}`;
+
+  // fill winning-hand rows (display only)
+  winningHands.forEach((wh, i) => {
+    const row = $('sd-win-row-' + i);
+    if (row) wh.best.forEach(c => row.appendChild(cardMini(c)));
+  });
+
+  // Board highlight: winner's best by default; yours if you won
+  const boardRow = $('sd-board-row');
+  if (boardRow) {
+    let hl = null;
+    if (myHand && myHand.won > 0 && myHand.boardUsed) hl = myHand;
+    else if (winningHands.length) hl = winningHands[0];
+    else if (myHand) hl = myHand;
+
+    const hlIdx = new Set((hl && hl.boardUsed) || []);
+    const hlKeys = usedKeys(hl && hl.best);
+    board.forEach((c, i) => {
+      const on = hl && hl.boardUsed && hl.boardUsed.length
+        ? hlIdx.has(i)
+        : hlKeys.has(key(c));
+      boardRow.appendChild(cardMini(c, on ? 'in-best' : ''));
+    });
+  }
+
+  // Your cards row — always when we have them; highlight if we know best
+  const myRow = $('sd-my-row');
+  if (myRow) {
+    if (myHand && myHand.best && myHand.best.length) {
+      const idx = holeIdxSet(myHand);
+      myCards.forEach((c, i) => {
+        myRow.appendChild(cardMini(c, idx.has(i) ? 'in-best' : ''));
+      });
+    } else {
+      myCards.forEach(c => myRow.appendChild(cardMini(c)));
+    }
+  }
+
+  const holeRow = $('sd-hole-row');
+  if (holeRow && otherWinner) {
+    const idx = holeIdxSet(otherWinner);
+    (otherWinner.cards || []).forEach((c, i) => {
+      holeRow.appendChild(cardMini(c, idx.has(i) ? 'in-best' : ''));
+    });
+  }
+}
+
+// OK dismisses the showdown modal
+const sdOk = $('btn-showdown-ok');
+if (sdOk) {
+  sdOk.onclick = () => {
+    hideShowdownBanner();
+    clearBoardHighlight();
+    lastShowdown = null;
+    // if we had zero chips, follow up with leave/rebuy prompt
+    if (bustedAfterHand) {
+      bustedAfterHand = false;
+      setTimeout(showBustPrompt, 150);
+    }
+  };
+}
+
+// ---------- bust (all-in and lose) ----------
+let bustedAfterHand = false;
+
+function myStackNow() {
+  if (!tableState || tableState.mySeat < 0) return null;
+  const p = tableState.players[tableState.mySeat];
+  return p ? p.stack : null;
+}
+
+function maybePromptBusted() {
+  const stack = myStackNow();
+  const bb = tableState ? tableState.bigBlind : 20;
+  if (stack != null && stack < bb) bustedAfterHand = true;
+}
+
+function showBustPrompt() {
+  const stack = myStackNow() || 0;
+  const bb = tableState ? tableState.bigBlind : 20;
+  const modal = $('showdown-modal');
+  const el = $('showdown-banner');
+  if (!modal || !el) return;
+
+  el.innerHTML = `
+    <div class="sd-winner">💸 You're out of chips</div>
+    <div class="sd-sub">You have ${stack} — need at least ${bb} for the big blind.</div>
+    <div class="sd-legend">Leave the table, or top up and keep playing.</div>
+    <div class="bust-actions">
+      <button class="btn primary" id="btn-bust-leave">Leave table</button>
+      <button class="btn" id="btn-bust-rebuy">Top up &amp; stay</button>
+    </div>`;
+  modal.classList.remove('hidden');
+
+  const leaveBtn = $('btn-bust-leave');
+  const rebuyBtn = $('btn-bust-rebuy');
+  if (leaveBtn) {
+    leaveBtn.onclick = () => {
+      hideShowdownBanner();
+      lastShowdown = null;
+      send({ type: 'leave' });
+      setTimeout(() => {
+        if ($('screen-table').classList.contains('active')) {
+          tableState = null;
+          show('screen-lobby');
+          send({ type: 'list_tables' });
+        }
+      }, 1500);
+    };
+  }
+  if (rebuyBtn) {
+    rebuyBtn.onclick = () => {
+      // pull default buy-in from account (server tops up if needed via add_chips path)
+      send({ type: 'add_chips', amount: 10000 });
+      hideShowdownBanner();
+      lastShowdown = null;
+      toast('Top-up requested — rebuying…');
+      // if account was empty, server ensureBalance isn't called by add_chips;
+      // fallback: leave and rejoin would top up; try a second add after a beat
+      setTimeout(() => send({ type: 'add_chips', amount: 10000 }), 400);
+    };
+  }
+}
+
+function clearBoardHighlight() {
+  document.querySelectorAll('#board .card').forEach(c => {
+    c.classList.remove('in-best', 'in-best-winner');
+  });
+}
+
+function highlightBoard(ev) {
+  if (!ev || !ev.hands) return;
+  const boardCards = $('board').children;
+  // prefer highlighting YOUR best-5 board cards; else the winner's
+  let target = ev.hands.find(h => h.username === username && h.boardUsed && h.boardUsed.length);
+  let isWinner = !!(target && target.won > 0);
+  if (!target) {
+    target = ev.hands.find(h => h.won > 0 && h.boardUsed);
+    isWinner = true;
+  }
+  if (!target || !target.boardUsed) return;
+  clearBoardHighlight();
+  for (const i of target.boardUsed) {
+    const card = boardCards[i];
+    if (card) card.classList.add(isWinner ? 'in-best-winner' : 'in-best');
+  }
 }
 
 // ---------- lobby ----------
@@ -560,9 +864,21 @@ function updateWinPct(ts) {
 
 // ---------- table UI ----------
 $('btn-back').onclick = () => {
-  if (confirm('Leave the table? Your stack returns to your account.')) {
-    send({ type: 'leave' });
+  if (!ws || ws.readyState !== 1) {
+    tableState = null;
+    show('screen-lobby');
+    toast('Disconnected — back to lobby', true);
+    return;
   }
+  send({ type: 'leave' });
+  // if server never acks, don't strand the user on the table screen
+  setTimeout(() => {
+    if ($('screen-table').classList.contains('active')) {
+      tableState = null;
+      show('screen-lobby');
+      send({ type: 'list_tables' });
+    }
+  }, 2000);
 };
 
 // win% checkbox (recommended for learning)
@@ -631,6 +947,10 @@ function renderTable() {
   }[ts.phase] || ts.phase;
   $('street-label').textContent = phaseLabel;
   updateWinPct(ts);
+  // re-apply showdown highlights after board re-render
+  if (lastShowdown && (ts.phase === 'showdown' || ts.phase === 'hand_over')) {
+    highlightBoard(lastShowdown);
+  }
 
   // seats
   const seatsEl = $('seats');
@@ -702,15 +1022,17 @@ function renderActions() {
   betCtrl.classList.add('hidden');
   if (!myTurn) return;
 
-  const toCall = ts.currentBet - me.totalContributed;
+  const toCall = ts.currentBet - (me.streetContrib || 0);
+  const bbOption = toCall <= 0 && ts.currentBet > 0;
   const canCheck = toCall <= 0;
   const stack = me.stack;
 
   $('btn-fold').disabled = false;
   $('btn-check').disabled = !canCheck;
-  $('btn-call').disabled = canCheck || stack <= 0;
-  $('btn-call').textContent = canCheck ? 'Call' : `Call ${Math.min(toCall, stack)}`;
-  $('btn-raise').disabled = stack <= toCall; // need chips beyond call
+  $('btn-call').disabled = toCall <= 0 || stack <= 0;
+  $('btn-call').textContent = toCall <= 0 ? 'Call' : `Call ${Math.min(toCall, stack)}`;
+  // can raise into empty street (bet) or over current bet / BB option
+  $('btn-raise').disabled = stack <= Math.max(0, toCall);
   $('btn-allin').disabled = stack <= 0;
 
   $('btn-fold').onclick = () => send({ type: 'action', action: 'fold' });
@@ -731,15 +1053,15 @@ function potEstimate() {
 
 function setupBetSlider(toCall, stack) {
   const ts = tableState;
-  const minRaiseTo = toCall > 0 ? ts.currentBet + ts.minRaise : ts.bigBlind;
-  const maxRaiseTo = ts.currentBet + stack; // total for round = contributed + stack... wait
-  // raise-to max = my current contribution + stack
   const me = myPlayer();
-  const maxTo = me.totalContributed + stack;
+  // BB option: toCall===0 but currentBet>0 → still a raise over the blind
+  const bbOption = toCall <= 0 && ts.currentBet > 0;
+  const isRaise = toCall > 0 || bbOption;
+  const minRaiseTo = isRaise ? ts.currentBet + ts.minRaise : ts.bigBlind;
+  const maxTo = me.streetContrib + stack;
   const slider = $('bet-slider');
   const input = $('bet-input');
-  const isBet = toCall <= 0;
-  betMode = isBet ? 'bet' : 'raise';
+  betMode = isRaise ? 'raise' : 'bet';
 
   slider.min = Math.min(minRaiseTo, maxTo);
   slider.max = maxTo;
@@ -747,7 +1069,7 @@ function setupBetSlider(toCall, stack) {
   input.min = slider.min;
   input.max = maxTo;
   input.value = slider.value;
-  $('btn-bet-confirm').textContent = isBet ? 'Bet' : 'Raise';
+  $('btn-bet-confirm').textContent = isRaise ? 'Raise' : 'Bet';
 
   slider.oninput = () => { input.value = slider.value; };
   input.oninput = () => { slider.value = input.value; };
@@ -759,8 +1081,8 @@ function setupBetSlider(toCall, stack) {
       let v;
       if (kind === 'min') v = Number(slider.min);
       else if (kind === 'max') v = Number(slider.max);
-      else if (kind === 'half') v = Math.floor(me.totalContributed + (pot + toCall) / 2);
-      else v = Math.floor(me.totalContributed + pot + toCall); // pot raise
+      else if (kind === 'half') v = me.streetContrib + Math.floor((pot + toCall) / 2);
+      else v = me.streetContrib + Math.floor(pot + toCall);
       v = Math.max(Number(slider.min), Math.min(Number(slider.max), v));
       slider.value = v; input.value = v;
     };

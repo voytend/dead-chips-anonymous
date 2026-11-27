@@ -305,7 +305,7 @@ test('fillBots adds opponents and hand plays vs AI', () => {
       t.runBotAction(t.actionSeat);
     } else if (t.actionSeat >= 0) {
       const hp = t.handPlayers.find(p => p.seat === t.actionSeat);
-      const toCall = t.currentBet - hp.totalContributed;
+      const toCall = t.currentBet - (hp.streetContrib || 0);
       const r = t.act('human', toCall > 0 ? 'call' : 'check');
       if (!r.ok) t.act('human', toCall > 0 ? 'fold' : 'check');
     } else {

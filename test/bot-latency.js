@@ -90,7 +90,7 @@ async function main() {
     }
     if (st.actionSeat >= 0 && st.mySeat === st.actionSeat) {
       const me = st.players[st.mySeat];
-      const toCall = st.currentBet - me.totalContributed;
+      const toCall = st.currentBet - (me.streetContrib || 0);
       const t0 = Date.now();
       const nextP = c.nextGameEvent(2000);
       c.send({ type: 'action', action: toCall > 0 ? 'call' : 'check' });

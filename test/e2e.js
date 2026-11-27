@@ -146,7 +146,7 @@ async function main() {
 
     const clientRef = actor.username === alice.username ? alice : bob;
     const me = clientRef.state.players[clientRef.state.mySeat];
-    const toCall = clientRef.state.currentBet - (me ? me.totalContributed : 0);
+    const toCall = clientRef.state.currentBet - (me ? (me.streetContrib || 0) : 0);
 
     if (toCall > 0) clientRef.action('call');
     else clientRef.action('check');

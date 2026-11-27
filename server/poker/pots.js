@@ -1,16 +1,16 @@
 'use strict';
 // Side-pot calculation.
-// players: [{ seat, totalContributed (this hand), isAllIn, folded }]
-// Returns array of pots: { amount, eligibleSeats: number[] }  (main pot first)
+// players: [{ seat, totalContributed, folded }]
+// Returns array of pots: { amount, eligibleSeats } (main pot first).
 //
-// Classic algorithm: sort non-folded by contribution; peel layers.
+// Every chip contributed must appear in exactly one pot (sum(pots) === sum(contribs)).
+// Layers where only folded players were eligible are merged downward (dead money
+// stays available to the remaining players — not dropped).
 function buildPots(players) {
-  // Only non-folded players can win; folded contribute but are ineligible.
   const active = players.filter(p => !p.folded);
   const all = players.filter(p => p.totalContributed > 0);
   if (all.length === 0) return [];
 
-  // Contribution levels among everyone who put chips in.
   const levels = [...new Set(all.map(p => p.totalContributed))].sort((a, b) => a - b);
 
   const pots = [];
@@ -21,21 +21,31 @@ function buildPots(players) {
       const slice = Math.min(p.totalContributed, level) - Math.min(p.totalContributed, prev);
       if (slice > 0) amount += slice;
     }
-    // recompute simpler: each player pays min(contrib, level) - min(contrib, prev)
     if (amount > 0) {
       const eligible = active
         .filter(p => p.totalContributed >= level)
         .map(p => p.seat);
-      // If only one player remains eligible overall and they're the only one who can win
-      // this pot, still record it — caller merges/handles award.
-      pots.push({ amount, eligibleSeats: eligible });
+
+      if (eligible.length === 0) {
+        // Dead layer: everyone who reached this level folded.
+        // Fold the chips into the previous pot so they are still won.
+        if (pots.length > 0) {
+          pots[pots.length - 1].amount += amount;
+        } else {
+          // No previous pot — attach to any remaining active players' lowest level
+          pots.push({ amount, eligibleSeats: active.map(p => p.seat) });
+        }
+      } else {
+        pots.push({ amount, eligibleSeats: eligible });
+      }
     }
     prev = level;
   }
 
-  // Merge pots with identical eligible sets (can happen with equal all-ins).
+  // Merge pots with identical eligible sets (equal all-ins, dead-layer merges).
   const merged = [];
   for (const pot of pots) {
+    if (pot.eligibleSeats.length === 0) continue;
     const last = merged[merged.length - 1];
     if (last && sameSet(last.eligibleSeats, pot.eligibleSeats)) {
       last.amount += pot.amount;
@@ -43,9 +53,15 @@ function buildPots(players) {
       merged.push(pot);
     }
   }
-  // Drop pots with zero eligible (everyone folded to a level — shouldn't happen mid-hand,
-  // but if all remaining folded, award handled by caller before showdown).
-  return merged.filter(p => p.eligibleSeats.length > 0);
+
+  // Safety: if rounding/leftovers dropped chips, add them to the last pot
+  const totalIn = all.reduce((s, p) => s + p.totalContributed, 0);
+  const totalPots = merged.reduce((s, p) => s + p.amount, 0);
+  if (merged.length > 0 && totalPots < totalIn) {
+    merged[merged.length - 1].amount += totalIn - totalPots;
+  }
+
+  return merged;
 }
 
 function sameSet(a, b) {
